@@ -175,6 +175,8 @@ def finger_is_pressed(
     """Estimate a covered hole from 3D finger curl with a release/press margin."""
     if finger not in HAND_LANDMARKS:
         raise ValueError(f"Unknown finger: {finger}")
+    if len(landmarks) < 21:
+        return False
 
     base, joint, tip = HAND_LANDMARKS[finger]
     if finger == "thumb":
@@ -266,7 +268,7 @@ class FingeringStabilizer:
 
     def update(self, observed: Mapping[str, bool]) -> tuple[dict[str, bool], str | None, bool]:
         self._missing_frames = 0
-        self._history.append({name: bool(observed[name]) for name in FINGER_NAMES})
+        self._history.append({name: bool(observed.get(name, False)) for name in FINGER_NAMES})
         if len(self._history) < 5:
             return self.states.copy(), None, False
 

@@ -188,6 +188,14 @@ class ClarinetFingeringTests(unittest.TestCase):
         self.assertTrue(ready)
         self.assertEqual(note, "C4")
 
+    def test_stabilizer_treats_missing_finger_values_as_open(self):
+        stabilizer = FingeringStabilizer()
+        for _ in range(7):
+            states, note, ready = stabilizer.update({"left_index": True})
+        self.assertTrue(ready)
+        self.assertTrue(states["left_index"])
+        self.assertIsNone(note)
+
     def test_stabilizer_holds_note_through_brief_hand_tracking_dropouts(self):
         stabilizer = FingeringStabilizer()
         c4 = states_for(
