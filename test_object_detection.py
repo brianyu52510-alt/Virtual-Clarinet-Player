@@ -5,6 +5,7 @@ import numpy as np
 from object_detection import (
     ClarinetAudio,
     FINGER_NAMES,
+    FingerTapRetrigger,
     FingeringStabilizer,
     classify_note,
     finger_is_pressed,
@@ -20,6 +21,21 @@ def states_for(*pressed):
 
 
 class ClarinetFingeringTests(unittest.TestCase):
+    def test_left_pinky_tap_retriggers_but_a_long_press_does_not(self):
+        retrigger = FingerTapRetrigger()
+        pose = states_for()
+        self.assertFalse(retrigger.update(pose, "C4", 0.0))
+
+        pose["left_pinky"] = True
+        self.assertFalse(retrigger.update(pose, "C4", 0.1))
+        pose["left_pinky"] = False
+        self.assertTrue(retrigger.update(pose, "C4", 0.2))
+
+        pose["left_pinky"] = True
+        self.assertFalse(retrigger.update(pose, "C4", 0.3))
+        pose["left_pinky"] = False
+        self.assertFalse(retrigger.update(pose, "C4", 0.5))
+
     def test_supported_natural_fingerings_from_g3_through_g4(self):
         examples = {
             "G3": ("left_thumb", "left_index", "left_middle", "left_ring", "right_index", "right_middle", "right_ring"),
@@ -347,6 +363,7 @@ class ClarinetFingeringTests(unittest.TestCase):
                 audio._np = np
                 audio._sample_rate = 44100
                 audio._frequency = note_frequency(note)
+                audio._retrigger_frames_remaining = 0
                 audio._active_frequency = audio._frequency
                 audio._phase = 0.0
                 audio._gain = 0.18
@@ -357,6 +374,30 @@ class ClarinetFingeringTests(unittest.TestCase):
                 spectrum = np.abs(np.fft.rfft(output[:, 0]))
                 peak_frequency = np.fft.rfftfreq(len(output), 1 / audio._sample_rate)[spectrum.argmax()]
                 self.assertAlmostEqual(peak_frequency, note_frequency(note), delta=5)
+
+    def test_audio_retrigger_inserts_a_mute_before_the_attack(self):
+        audio = object.__new__(ClarinetAudio)
+        audio._np = np
+        audio._sample_rate = 44100
+        audio._frequency = note_frequency("C4")
+        audio._retrigger_frames_remaining = 0
+        audio._active_frequency = audio._frequency
+        audio._phase = 0.0
+        audio._gain = 0.18
+
+        audio.retrigger()
+        self.assertGreater(audio._retrigger_frames_remaining, 0)
+        for _ in range(6):
+            muted_output = np.zeros((512, 1), dtype=np.float32)
+            audio._render(muted_output, len(muted_output), None, None)
+        self.assertEqual(audio._gain, 0.0)
+        self.assertEqual(audio._retrigger_frames_remaining, 0)
+        self.assertEqual(np.max(np.abs(muted_output)), 0.0)
+
+        attack_output = np.zeros((512, 1), dtype=np.float32)
+        audio._render(attack_output, len(attack_output), None, None)
+        self.assertEqual(audio._gain, 0.18)
+        self.assertGreater(np.max(np.abs(attack_output)), 0.0)
 
 
 if __name__ == "__main__":

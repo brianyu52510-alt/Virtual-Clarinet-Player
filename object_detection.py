@@ -297,6 +297,53 @@ class FingeringStabilizer:
         return self.states.copy(), self.note, self.ready
 
 
+class FingerTapRetrigger:
+    """Recognize a brief left-pinky tap while a note remains held."""
+
+    _MIN_TAP_SECONDS = 0.04
+    _MAX_TAP_SECONDS = 0.15
+
+    def __init__(self) -> None:
+        self._note = None
+        self._pressed = None
+        self._press_started = None
+
+    def update(
+        self, observed: Mapping[str, bool], note: str | None, timestamp: float
+    ) -> bool:
+        if not observed or note is None:
+            self._note = note
+            self._pressed = None
+            self._press_started = None
+            return False
+
+        pressed = bool(observed.get("left_pinky", False))
+        if note != self._note or self._pressed is None:
+            self._note = note
+            self._pressed = pressed
+            self._press_started = None
+            return False
+
+        if pressed == self._pressed:
+            if (
+                self._press_started is not None
+                and timestamp - self._press_started > self._MAX_TAP_SECONDS
+            ):
+                self._press_started = None
+            return False
+
+        self._pressed = pressed
+        if pressed:
+            self._press_started = timestamp
+            return False
+
+        if self._press_started is None:
+            return False
+        duration = timestamp - self._press_started
+        self._press_started = None
+        return self._MIN_TAP_SECONDS <= duration <= self._MAX_TAP_SECONDS
+
+
 def sounding_note(written_note: str) -> str:
     """Transpose a B-flat clarinet's written note down a whole step."""
     letter = written_note[0].upper()
@@ -334,6 +381,7 @@ class ClarinetAudio:
         self._np = np
         self._sample_rate = 44100
         self._frequency = 0.0
+        self._retrigger_frames_remaining = 0
         self._active_frequency = 220.0
         self._phase = 0.0
         self._gain = 0.0
@@ -362,6 +410,11 @@ class ClarinetAudio:
             for harmonic, weight in zip(harmonics, weights)
         )
         target_gain = 0.18 if self._frequency > 0 else 0.0
+        if self._retrigger_frames_remaining > 0:
+            target_gain = 0.0
+            self._retrigger_frames_remaining = max(
+                0, self._retrigger_frames_remaining - frame_count
+            )
         envelope = np.linspace(self._gain, target_gain, frame_count, endpoint=False)
         output[:, 0] = (waveform * envelope).astype(np.float32)
         self._gain = target_gain
@@ -371,6 +424,10 @@ class ClarinetAudio:
 
     def set_note(self, written_note: str | None) -> None:
         self._frequency = note_frequency(written_note) if written_note else 0.0
+
+    def retrigger(self) -> None:
+        if self._frequency > 0:
+            self._retrigger_frames_remaining = int(self._sample_rate * 0.06)
 
     def close(self) -> None:
         self._stream.stop()
@@ -423,6 +480,7 @@ def _draw_fingering_panel(cv2, panel, states, note, stabilizing=False):
     else:
         note_text = "No matching fingering"
     cv2.putText(panel, note_text, (22, 126), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (90, 220, 140) if note else (170, 175, 185), 2)
+    cv2.putText(panel, "Repeat note: quick left pinky tap", (22, 153), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (185, 190, 200), 1)
 
     labels = (
         ("Left thumb", "left_thumb"),
@@ -483,6 +541,7 @@ def run_camera(camera_index: int, width: int, height: int, confidence: float) ->
     capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
 
     stabilizer = FingeringStabilizer()
+    tap_retrigger = FingerTapRetrigger()
     audio = None
     try:
         audio = ClarinetAudio()
@@ -529,9 +588,12 @@ def run_camera(camera_index: int, width: int, height: int, confidence: float) ->
                 states, note, ready = stabilizer.update(current)
                 status = "Both hands detected" if ready else "Hold both hands steady"
             else:
+                current = {}
                 states, note, ready = stabilizer.missing()
                 status = "Both hands briefly lost" if ready else "Show both hands to the camera"
             audio.set_note(note)
+            if tap_retrigger.update(current, note, timestamp_ms / 1000):
+                audio.retrigger()
 
             view_height = 600
             view_width = int(frame.shape[1] * view_height / frame.shape[0])
